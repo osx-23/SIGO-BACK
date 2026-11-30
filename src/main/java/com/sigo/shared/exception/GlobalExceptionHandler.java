@@ -4,6 +4,10 @@ import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.*;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 
 import java.time.OffsetDateTime;
 import java.util.*;
@@ -85,6 +89,45 @@ public class GlobalExceptionHandler {
 
   return ResponseEntity.status(status).body(b);
  }
+
+@ExceptionHandler(MethodArgumentTypeMismatchException.class)
+ResponseEntity<Map<String, Object>> tipoInvalido(
+        MethodArgumentTypeMismatchException e) {
+    return build(
+        HttpStatus.BAD_REQUEST,
+        "El parámetro '" + e.getName() + "' tiene un formato inválido"
+    );
+}
+
+@ExceptionHandler(MissingServletRequestParameterException.class)
+ResponseEntity<Map<String, Object>> parametroFaltante(
+        MissingServletRequestParameterException e) {
+    return build(
+        HttpStatus.BAD_REQUEST,
+        "Falta un parámetro obligatorio: " + e.getParameterName()
+    );
+}
+
+@ExceptionHandler(NoResourceFoundException.class)
+ResponseEntity<Map<String, Object>> recursoNoEncontrado(
+        NoResourceFoundException e) {
+    return build(
+        HttpStatus.NOT_FOUND,
+        "Recurso no encontrado"
+    );
+}
+
+@ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+ResponseEntity<Map<String, Object>> metodoNoPermitido(
+        HttpRequestMethodNotSupportedException e) {
+    return ResponseEntity
+        .status(HttpStatus.METHOD_NOT_ALLOWED)
+        .headers(e.getHeaders())
+        .body(build(
+            HttpStatus.METHOD_NOT_ALLOWED,
+            "Método HTTP no permitido"
+        ).getBody());
+}
 
  @ExceptionHandler(Exception.class)
  ResponseEntity<Map<String, Object>> gen(Exception e) {
