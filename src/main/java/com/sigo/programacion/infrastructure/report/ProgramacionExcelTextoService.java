@@ -51,8 +51,13 @@ public class ProgramacionExcelTextoService {
     public record Cambio(Long trabajadorId, Integer codigoTrabajador, String nombre,
                          LocalDate fecha, String anterior, String nuevo) {}
 
+    /** Personal del Excel pendiente de alta o de revisión de plaza. No se guarda automáticamente. */
+    public record PersonalPendiente(Integer codigo, String nombre, int celdas, boolean registrable,
+                                   String motivo) {}
+
     public record VistaPrevia(int leidos, int coinciden, List<Cambio> cambios,
-                             List<String> errores, List<String> omitidos) {}
+                             List<String> errores, List<String> omitidos,
+                             List<PersonalPendiente> personalPendiente) {}
 
     private record Clave(Integer codigo, LocalDate fecha) {}
     private record Registro(int codigo, LocalDate fecha, String estado, String origen) {}
@@ -85,6 +90,14 @@ public class ProgramacionExcelTextoService {
         for (var persona : trabajadores.listarControladoresPorPlaza(plazaId)) {
             incorporar(personas, codigosRepetidos, persona);
         }
+        Map<Integer, TrabajadorUseCase.TrabajadorData> todosLosTrabajadores = new HashMap<>();
+        var catalogoGlobal = trabajadores.listarAdministracion(null);
+        if (catalogoGlobal != null) {
+            for (var persona : catalogoGlobal) {
+                if (persona.codigo() != null) todosLosTrabajadores.put(persona.codigo(), persona);
+            }
+        }
+        Map<Integer, String> nombresEnExcel = new LinkedHashMap<>();
         Map<Clave, Registro> registros = new LinkedHashMap<>();
         Set<Clave> repetidos = new HashSet<>();
         List<String> errores = new ArrayList<>();
@@ -99,7 +112,14 @@ public class ProgramacionExcelTextoService {
                 if (hoja.getLastRowNum() > MAX_FILAS) {
                     throw new ProgramacionValidationException("Demasiadas filas en " + hoja.getSheetName());
                 }
-                validarTitulo(hoja, formato, periodo, guardados, personas, plazaId);
+                // En libros con varias hojas/plazas se procesa solo la plaza elegida.
+                // No se confía en el cargo del usuario para asignar automáticamente otras plazas.
+                if (!validarTitulo(hoja, formato, periodo, guardados, personas, plazaId,
+                        libro.getNumberOfSheets() > 1)) {
+                    agregar(omitidos, "Hoja '" + hoja.getSheetName()
+                            + "' ignorada: pertenece a otra plaza.");
+                    continue;
+                }
                 Encabezado cabecera = encontrarEncabezado(hoja, formato, periodo);
                 if (cabecera == null) {
                     throw new ProgramacionValidationException("No se encontraron columnas Cod, Nombre y dias en "
@@ -130,6 +150,14 @@ public class ProgramacionExcelTextoService {
                         agregar(omitidos, hoja.getSheetName() + ", fila " + (f + 1)
                                 + ": codigo no numerico, fila omitida");
                         continue;
+                    }
+                    String nombreEnExcel = leer(fila.getCell(cabecera.colNombre()), formato).trim();
+                    if (!nombreEnExcel.isBlank()) {
+                        String conocido = nombresEnExcel.putIfAbsent(codigo, nombreEnExcel);
+                        if (conocido != null && !limpiar(conocido).equals(limpiar(nombreEnExcel))) {
+                            agregar(errores, hoja.getSheetName() + ", fila " + (f + 1)
+                                    + ": codigo " + codigo + " aparece con nombres diferentes");
+                        }
                     }
                     for (var fecha : cabecera.fechas().entrySet()) {
                         String valor = TextoExcelUtils.normalizar(leer(fila.getCell(fecha.getKey()), formato));
@@ -166,6 +194,7 @@ public class ProgramacionExcelTextoService {
             throw new ProgramacionValidationException("No hay textos de turnos para importar");
         }
         List<Cambio> cambios = new ArrayList<>();
+        Map<Integer, Integer> cantidadPendiente = new LinkedHashMap<>();
         int coinciden = 0;
         for (var entry : registros.entrySet()) {
             Registro registro = entry.getValue();
@@ -174,6 +203,7 @@ public class ProgramacionExcelTextoService {
                     || !Boolean.TRUE.equals(persona.activo())) {
                 agregar(omitidos, registro.origen() + ": codigo " + registro.codigo()
                         + " no corresponde a un agente/controlador activo y unico de la plaza");
+                cantidadPendiente.merge(registro.codigo(), 1, Integer::sum);
                 continue;
             }
             String anterior = estadosSigo.get(entry.getKey());
@@ -185,8 +215,22 @@ public class ProgramacionExcelTextoService {
                         registro.fecha(), anterior, nuevo));
             }
         }
+        List<PersonalPendiente> personalPendiente = new ArrayList<>();
+        for (var item : cantidadPendiente.entrySet()) {
+            int codigo = item.getKey();
+            var global = todosLosTrabajadores.get(codigo);
+            String nombre = nombresEnExcel.getOrDefault(codigo, "");
+            boolean registrable = global == null && !nombre.isBlank() && nombre.length() >= 3
+                    && !codigosRepetidos.contains(codigo);
+            String motivo = global == null
+                    ? (registrable ? "No existe en SIGO. Puede darse de alta tras verificar su identidad."
+                                   : "Falta nombre válido o el código está duplicado; revisar antes de registrar.")
+                    : (!Boolean.TRUE.equals(global.activo()) ? "El trabajador está inactivo en SIGO."
+                       : "El código ya existe en SIGO, pero no está habilitado en la plaza seleccionada.");
+            personalPendiente.add(new PersonalPendiente(codigo, nombre, item.getValue(), registrable, motivo));
+        }
         return new VistaPrevia(leidos, coinciden, List.copyOf(cambios),
-                List.copyOf(errores), List.copyOf(omitidos));
+                List.copyOf(errores), List.copyOf(omitidos), List.copyOf(personalPendiente));
     }
 
     private static void incorporar(Map<Integer, TrabajadorUseCase.TrabajadorData> mapa,
@@ -244,10 +288,10 @@ public class ProgramacionExcelTextoService {
         }
     }
 
-    private static void validarTitulo(Sheet hoja, DataFormatter formato, YearMonth periodo,
+    private static boolean validarTitulo(Sheet hoja, DataFormatter formato, YearMonth periodo,
                                      List<ListarTurnosUseCase.Turno> guardados,
                                      Map<Integer, TrabajadorUseCase.TrabajadorData> personas,
-                                     Long plazaId) {
+                                     Long plazaId, boolean variasHojas) {
         String codigoPlaza = null;
         for (var turno : guardados) {
             if (turno.plazaCodigo() != null) { codigoPlaza = turno.plazaCodigo(); break; }
@@ -268,15 +312,29 @@ public class ProgramacionExcelTextoService {
                 if (!m.matches()) continue;
                 String mesTitulo = m.group(1);
                 String plazaTitulo = m.group(2);
+                if (codigoPlaza == null && variasHojas) {
+                    throw new ProgramacionValidationException(
+                            "No se pudo verificar el código de la plaza seleccionada contra el Excel multihoja");
+                }
+                if (codigoPlaza != null && !codigoPlaza.equalsIgnoreCase(plazaTitulo)) {
+                    if (variasHojas) return false;
+                    throw new ProgramacionValidationException("El Excel pertenece a otra plaza: " + plazaTitulo);
+                }
                 if (!nombreMes(periodo.getMonthValue()).equals(mesTitulo)
                         && !(periodo.getMonthValue() == 9 && "SETIEMBRE".equals(mesTitulo))) {
                     throw new ProgramacionValidationException("El mes del Excel no coincide con el seleccionado");
                 }
-                if (codigoPlaza != null && !codigoPlaza.equalsIgnoreCase(plazaTitulo)) {
-                    throw new ProgramacionValidationException("El Excel pertenece a otra plaza: " + plazaTitulo);
-                }
+                return true;
             }
         }
+        // Una hoja sin cabecera de plaza no puede asignarse de forma segura
+        // cuando un libro contiene datos de varias plazas.
+        if (variasHojas) {
+            throw new ProgramacionValidationException(
+                    "La hoja '" + hoja.getSheetName()
+                    + "' no declara una plaza verificable. Revisa los encabezados del Excel multihoja.");
+        }
+        return true;
     }
 
     private static String abreviatura(LocalDate fecha) {
