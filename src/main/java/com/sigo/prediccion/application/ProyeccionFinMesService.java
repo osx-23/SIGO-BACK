@@ -9,6 +9,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -25,8 +26,13 @@ public class ProyeccionFinMesService {
 
     private record Clave(LocalDate fecha, Long turnoId) {}
 
-    /** Solo proyecta fechas posteriores a hoy, hasta el fin del mes corriente. */
+    /** Conserva la consulta del mes corriente para clientes existentes. */
     public ProyeccionFinMesResultado proyectar(Long plazaId, Long turnoId, LocalDate hoy) {
+        return proyectar(plazaId, turnoId, hoy, false);
+    }
+
+    /** Proyecta el resto del mes actual o todo el mes siguiente. */
+    public ProyeccionFinMesResultado proyectar(Long plazaId, Long turnoId, LocalDate hoy, boolean mesSiguiente) {
         if (plazaId == null || plazaId <= 0 || (turnoId != null && turnoId <= 0)) {
             throw new ProyeccionInvalidaException("La plaza y el turno deben ser validos");
         }
@@ -41,8 +47,9 @@ public class ProyeccionFinMesService {
             throw new ProyeccionInvalidaException("No hay turnos operativos para la seleccion");
         }
 
-        LocalDate desde = hoy.plusDays(1);
-        LocalDate hasta = hoy.withDayOfMonth(hoy.lengthOfMonth());
+        YearMonth periodo = YearMonth.from(hoy).plusMonths(mesSiguiente ? 1 : 0);
+        LocalDate desde = mesSiguiente ? periodo.atDay(1) : hoy.plusDays(1);
+        LocalDate hasta = periodo.atEndOfMonth();
         if (desde.isAfter(hasta)) {
             return new ProyeccionFinMesResultado(plazaId, hoy, desde, hasta,
                     0, 0, 0, 0, 0, 0, List.of());
