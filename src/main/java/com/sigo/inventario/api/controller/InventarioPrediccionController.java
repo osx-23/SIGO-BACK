@@ -158,8 +158,9 @@ public class InventarioPrediccionController {
                 .divide(BigDecimal.valueOf(actual.lengthOfMonth()),8,RoundingMode.HALF_UP);
         return stocks.stream().map(s->{
             long id=((Number)s.get("producto_id")).longValue();
-            BigDecimal stock=(BigDecimal)s.get("cantidad_actual"), minimo=(BigDecimal)s.get("minimo"),
-                pendiente=(BigDecimal)s.get("pendiente");
+            BigDecimal stock = convertirDecimal((Number) s.get("cantidad_actual"));
+            BigDecimal minimo = convertirDecimal((Number) s.get("minimo"));
+            BigDecimal pendiente = convertirDecimal((Number) s.get("pendiente"));
             boolean verificado=Boolean.TRUE.equals(s.get("verificado"));
             Pronostico p=porId.get(id);
             if(p==null) throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"Pronóstico incompleto");
@@ -179,6 +180,16 @@ public class InventarioPrediccionController {
                 conPendientes,p.modelo(),p.mesesHistorico(),p.mae(),p.maeBaseline(),p.mesesEvaluacion(),
                 hist.getOrDefault(id,List.of()));
         }).toList();
+    }
+
+    static BigDecimal convertirDecimal(Number valor) {
+        Objects.requireNonNull(valor, "Valor numerico requerido");
+
+        if (valor instanceof BigDecimal decimal) {
+            return decimal;
+        }
+
+        return new BigDecimal(valor.toString());
     }
 
     static BigDecimal reponer(BigDecimal demanda, BigDecimal minimo, BigDecimal stock, BigDecimal pendiente) {
