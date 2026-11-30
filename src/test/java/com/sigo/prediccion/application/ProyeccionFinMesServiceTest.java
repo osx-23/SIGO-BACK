@@ -75,6 +75,53 @@ class ProyeccionFinMesServiceTest {
     }
 
     @Test
+    void proyectaMesSiguienteCompletoConProgramacionReal() {
+        var desde = LocalDate.of(2026, 12, 1);
+        var hasta = LocalDate.of(2026, 12, 31);
+        when(datos.programacion(4L, desde, hasta)).thenReturn(List.of(
+                new ProyeccionDatosPort.TurnoProgramado(desde, 100L, "B")));
+        when(datos.asistencias(4L, desde, hasta)).thenReturn(List.of());
+        when(ml.predecir(any(PrediccionAsistenciaParametros.class)))
+                .thenReturn(new PrediccionAsistenciaResultado(4L, 2L, desde,
+                        1, 0, 1, "random_forest", "0.1.0", "real", null));
+
+        var resultado = service.proyectar(4L, 2L, LocalDate.of(2026, 11, 30), true);
+        assertEquals(desde, resultado.desde());
+        assertEquals(hasta, resultado.hasta());
+        assertEquals(LocalDate.of(2026, 11, 30), resultado.fechaConsulta());
+        assertEquals(31, resultado.detalle().size());
+        assertEquals(1, resultado.turnosProyectados());
+        assertEquals(30, resultado.turnosSinProgramacion());
+        verify(ml).predecir(new PrediccionAsistenciaParametros(4L, 2L, desde, 1));
+    }
+
+    @Test
+    void mesSiguienteCambiaDeAnioSinInventarProgramacion() {
+        var desde = LocalDate.of(2027, 1, 1);
+        var hasta = LocalDate.of(2027, 1, 31);
+        when(datos.programacion(4L, desde, hasta)).thenReturn(List.of());
+        when(datos.asistencias(4L, desde, hasta)).thenReturn(List.of());
+        var resultado = service.proyectar(4L, 2L, LocalDate.of(2026, 12, 31), true);
+        assertEquals(desde, resultado.desde());
+        assertEquals(hasta, resultado.hasta());
+        assertEquals(31, resultado.turnosSinProgramacion());
+        verifyNoInteractions(ml);
+    }
+
+    @Test
+    void mesSiguienteRespetaFebreroBisiesto() {
+        var desde = LocalDate.of(2028, 2, 1);
+        var hasta = LocalDate.of(2028, 2, 29);
+        when(datos.programacion(4L, desde, hasta)).thenReturn(List.of());
+        when(datos.asistencias(4L, desde, hasta)).thenReturn(List.of());
+        var resultado = service.proyectar(4L, 2L, LocalDate.of(2028, 1, 31), true);
+        assertEquals(desde, resultado.desde());
+        assertEquals(hasta, resultado.hasta());
+        assertEquals(29, resultado.turnosSinProgramacion());
+        verifyNoInteractions(ml);
+    }
+
+    @Test
     void ultimoDiaDelMesDevuelveProyeccionVacia() {
         var resultado = service.proyectar(4L, 2L, LocalDate.of(2026, 10, 31));
         assertTrue(resultado.detalle().isEmpty());

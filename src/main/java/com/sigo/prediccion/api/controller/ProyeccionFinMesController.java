@@ -24,9 +24,10 @@ public class ProyeccionFinMesController {
     @PreAuthorize("hasAnyRole('SUPERVISOR', 'CONTROLADOR')")
     public ProyeccionFinMesResponse proyectar(
             @RequestParam Long plazaId,
-            @RequestParam(required = false) Long turnoId
+            @RequestParam(required = false) Long turnoId,
+            @RequestParam(defaultValue = "false") boolean mesSiguiente
     ) {
-        ProyeccionFinMesResultado r = service.proyectar(plazaId, turnoId, LocalDate.now(LIMA));
+        ProyeccionFinMesResultado r = service.proyectar(plazaId, turnoId, LocalDate.now(LIMA), mesSiguiente);
         return new ProyeccionFinMesResponse(
                 r.plazaId(), r.fechaConsulta(), r.desde(), r.hasta(),
                 r.turnosProyectados(), r.turnosSinProgramacion(), r.turnosYaRegistrados(),
