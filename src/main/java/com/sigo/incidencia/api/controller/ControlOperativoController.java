@@ -41,11 +41,12 @@ public class ControlOperativoController {
         @NotNull LocalDate fecha, @NotNull LocalTime hora,
         @Size(max=60) String situacion, @Size(max=60) String ingreso,
         @Size(max=120) String incidente, @Size(max=10000) String descripcion,
-        @Min(0) @Max(50000) Integer colaMetros
+        @Min(0) @Max(50000) Integer colaMetros, String plazaReporte
     ) {}
 
     private static final String BASE = """
-        select r.id, r.plaza_id as "plazaId", p.codigo as "plazaCodigo",
+        select r.id, r.plaza_id as "plazaId", coalesce(r.plaza_reporte,p.codigo) as "plazaCodigo",
+               r.plaza_reporte as "plazaReporte",
         r.turno_id as "turnoId", trim(t.codigo) as "turnoCodigo",
         r.via_id as "viaId", v.numero as "viaNumero", r.registrado_por_id as "registradoPorId",
         tr.nombre_completo as "registradoPor",
@@ -95,14 +96,55 @@ public class ControlOperativoController {
         return elegido;
     }
 
+    private static void filtrarPlazaReporte(StringBuilder sql, List<Object> args, String codigo) {
+        if (codigo == null) return;
+        if (!List.of("P6", "P7").contains(codigo))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Plaza de reporte inválida");
+        sql.append(" and r.plaza_reporte=?");
+        args.add(codigo);
+    }
+
+    private static void validarOpcion(String valor, List<String> opciones) {
+        if (valor != null && !valor.isBlank() && !opciones.contains(valor))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Opción inválida para Prialé");
+    }
+
+    static void validarPriale(ReporteInput r, String codigo) {
+        if (!"REPORTE".equals(r.tipo()) || !"P6 y P7".equals(codigo)) {
+            if (r.plazaReporte() != null)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "La subdivisión solo aplica a reportes de Prialé");
+            return;
+        }
+        if (!"P6".equals(r.plazaReporte()) && !"P7".equals(r.plazaReporte()))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Selecciona P6 o P7");
+        validarOpcion(r.situacion(), List.of(
+            "Plaza fluida",
+            "Carga vehicular",
+            "Tráfico en contra"));
+        validarOpcion(r.ingreso(), List.of(
+            "Personal completo, vías abiertas",
+            "Personal incompleto, vía cerrada",
+            "Falla del sistema, vía cerrada",
+            "Incidente, agresiones, reclamos",
+            "Daño al patrimonio, vía cerrada"));
+        validarOpcion(r.incidente(), List.of(
+            "Vía libre al sur OK",
+            "Problemas en la vía libre",
+            "Operativo PNP Tránsito",
+            "Operativo ATU",
+            "Cierre por paso de comitiva"));
+    }
+
     private void validar(ReporteInput r) {
         // El rol se valida en @PreAuthorize y la plaza debe existir y estar activa.
         if (!List.of("REPORTE","MEDICION").contains(r.tipo()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Tipo inválido");
         if (r.colaMetros()==null && "MEDICION".equals(r.tipo()))
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Indica el tamaño de cola");
-        if (!existe("select count(*) from public.plazas where id=? and activo=true",r.plazaId()))
+        String codigo = jdbc.queryForObject("select max(trim(codigo)) from public.plazas where id=? and activo=true", String.class, r.plazaId());
+        if (codigo == null)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Plaza inexistente o inactiva");
+        validarPriale(r, codigo);
         // El turno se sugiere por hora en Angular, pero el controlador puede corregirlo.
         if (!existe("select count(*) from public.turnos where id=? and trim(codigo) in ('A','B','C')",
                 r.turnoId()))
@@ -149,6 +191,7 @@ public class ControlOperativoController {
     @GetMapping("/dashboard")
     @Transactional(readOnly=true)
     public DashboardResumen dashboard(
+        @RequestParam(required=false) String plazaReporte,
         @RequestParam(required=false) Long plazaId,
         @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate inicio,
         @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate fin
@@ -177,6 +220,7 @@ public class ControlOperativoController {
             sql.append(" and r.plaza_id = ?");
             args.add(plaza);
         }
+        filtrarPlazaReporte(sql, args, plazaReporte);
         sql.append(" group by r.fecha order by r.fecha");
 
         List<DiaDashboard> dias = jdbc.query(sql.toString(), (rs, row) ->
@@ -196,7 +240,7 @@ public class ControlOperativoController {
         var serieSql = new StringBuilder("""
             select g.fecha, g.turno, g.registros, g.mediciones, g.cola_maxima,
                    ref.id as referencia_id, to_char(ref.hora, 'HH24:MI') as hora,
-                   p.codigo as plaza_codigo,
+                   coalesce(ref.plaza_reporte,p.codigo) as plaza_codigo,
                    coalesce(resp.nombre_completo,registrador.nombre_completo) as responsable_nombre,
                    ref.situacion, ref.ingreso, ref.incidente
             from (
@@ -215,6 +259,7 @@ public class ControlOperativoController {
             serieSql.append(" and r.plaza_id=?");
             serieArgs.add(plaza);
         }
+        filtrarPlazaReporte(serieSql, serieArgs, plazaReporte);
         serieSql.append("""
                 group by r.fecha,trim(t.codigo)
             ) g
@@ -246,6 +291,7 @@ public class ControlOperativoController {
     @Transactional(readOnly=true)
     public DetalleDashboardDia dashboardDia(
         @RequestParam @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate fecha,
+        @RequestParam(required=false) String plazaReporte,
         @RequestParam(required=false) Long plazaId
     ) {
         actual();
@@ -256,6 +302,7 @@ public class ControlOperativoController {
         var params = new ArrayList<Object>();
         params.add(fecha);
         if (plaza != null) {sql.append(" and r.plaza_id=?");params.add(plaza);}
+        filtrarPlazaReporte(sql, params, plazaReporte);
         sql.append(" order by r.hora,r.id");
         List<Map<String,Object>> reportes = jdbc.queryForList(sql.toString(),params.toArray());
 
@@ -269,6 +316,7 @@ public class ControlOperativoController {
         var evidParams = new ArrayList<Object>();
         evidParams.add(fecha);
         if (plaza != null) {evidSql.append(" and r.plaza_id=?");evidParams.add(plaza);}
+        filtrarPlazaReporte(evidSql, evidParams, plazaReporte);
         evidSql.append(" order by e.reporte_id,e.id");
         List<Map<String,Object>> evidencias=jdbc.queryForList(evidSql.toString(),evidParams.toArray());
         return new DetalleDashboardDia(fecha.toString(),reportes,evidencias);
@@ -277,6 +325,7 @@ public class ControlOperativoController {
     @GetMapping
     @Transactional(readOnly=true)
     public List<Map<String,Object>> listar(
+        @RequestParam(required=false) String plazaReporte,
         @RequestParam(required=false) Long plazaId,
         @RequestParam(required=false) String tipo,
         @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate inicio,
@@ -292,6 +341,7 @@ public class ControlOperativoController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Rango de fechas inválido");
         args.add(desde);args.add(hasta);
         if (plaza!=null) {sql.append(" and r.plaza_id=?");args.add(plaza);}
+        filtrarPlazaReporte(sql, args, plazaReporte);
         if (tipo!=null && !tipo.isBlank()) {
             if (!List.of("REPORTE","MEDICION").contains(tipo))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Tipo inválido");
@@ -313,6 +363,7 @@ public class ControlOperativoController {
     @GetMapping("/pagina")
     @Transactional(readOnly=true)
     public PaginaControlOperativo listarPaginado(
+        @RequestParam(required=false) String plazaReporte,
         @RequestParam(required=false) Long plazaId,
         @RequestParam(required=false) String tipo,
         @RequestParam(required=false) @DateTimeFormat(iso=DateTimeFormat.ISO.DATE) LocalDate inicio,
@@ -336,6 +387,7 @@ public class ControlOperativoController {
             condiciones.append(" and r.plaza_id=?");
             args.add(plazaId);
         }
+        filtrarPlazaReporte(condiciones, args, plazaReporte);
         if (tipo != null && !tipo.isBlank()) {
             if (!List.of("REPORTE", "MEDICION").contains(tipo))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Tipo inválido");
@@ -378,11 +430,11 @@ public class ControlOperativoController {
         Long id=jdbc.queryForObject("""
             insert into public.control_operativo_reportes
             (plaza_id,turno_id,via_id,registrado_por_id,responsable_id,tipo,fecha,hora,situacion,ingreso,
-             incidente,cola_metros,descripcion)
-            values (?,?,?,?,?,?,?,?,?,?,?,?,?) returning id
+             incidente,cola_metros,descripcion,plaza_reporte)
+            values (?,?,?,?,?,?,?,?,?,?,?,?,?,?) returning id
             """,Long.class,r.plazaId(),r.turnoId(),r.viaId(),u.id(),responsable,r.tipo(),r.fecha(),r.hora(),
             txt(r.situacion()),txt(r.ingreso()),txt(r.incidente()),r.colaMetros(),
-            txt(r.descripcion()));
+            txt(r.descripcion()),r.plazaReporte());
         return obtener(id);
     }
 
@@ -398,12 +450,12 @@ public class ControlOperativoController {
         jdbc.update("""
             update public.control_operativo_reportes
             set plaza_id=?,turno_id=?,via_id=?,tipo=?,fecha=?,hora=?,situacion=?,ingreso=?,
-                incidente=?,cola_metros=?,descripcion=?,
+                incidente=?,cola_metros=?,descripcion=?,plaza_reporte=?,
                 responsable_id=coalesce(?,responsable_id),actualizado_en=now()
             where id=?
             """,r.plazaId(),r.turnoId(),r.viaId(),r.tipo(),r.fecha(),r.hora(),
             txt(r.situacion()),txt(r.ingreso()),txt(r.incidente()),r.colaMetros(),
-            txt(r.descripcion()),responsable,id);
+            txt(r.descripcion()),r.plazaReporte(),responsable,id);
         return obtener(id);
     }
 

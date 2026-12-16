@@ -34,7 +34,7 @@ class ControlOperativoPaginacionTest {
         when(jdbc.queryForList(contains("limit ? offset ?"),
                 any(Object[].class))).thenReturn(List.of(Map.of("id", 501L)));
 
-        var resultado = controller.listarPaginado(null, null, desde, hasta, 50, 10);
+        var resultado = controller.listarPaginado(null, null, null, desde, hasta, 50, 10);
 
         assertEquals(501, resultado.total());
         assertEquals(51, resultado.totalPaginas());
@@ -49,7 +49,7 @@ class ControlOperativoPaginacionTest {
         when(jdbc.queryForObject(contains("count(*)"), eq(Long.class),
                 any(Object[].class))).thenReturn(12L);
 
-        var resultado = controller.listarPaginado(null, null,
+        var resultado = controller.listarPaginado(null, null, null,
                 LocalDate.of(2026, 11, 1),
                 LocalDate.of(2026, 11, 30), 2, 10);
 
@@ -62,9 +62,29 @@ class ControlOperativoPaginacionTest {
     @Test
     void rechazaTamanoExcesivo() {
         assertThrows(ResponseStatusException.class,
-                () -> controller.listarPaginado(null, null,
+                () -> controller.listarPaginado(null, null, null,
                         LocalDate.of(2026, 11, 1),
                         LocalDate.of(2026, 11, 30), 0, 101));
         verifyNoInteractions(jdbc);
+    }
+
+    @Test
+    void soloReportesDePrialeAdmitenSubdivision() {
+        for (String codigo : new String[]{"P6", "P7"}) {
+            var r = reporte(codigo, "Carga vehicular");
+            assertDoesNotThrow(() -> ControlOperativoController.validarPriale(r, "P6 y P7"));
+            assertThrows(ResponseStatusException.class, () -> ControlOperativoController.validarPriale(r, "P5"));
+        }
+        for (String codigo : new String[]{null, "P8"})
+            assertThrows(ResponseStatusException.class, () ->
+                ControlOperativoController.validarPriale(reporte(codigo, ""), "P6 y P7"));
+        assertThrows(ResponseStatusException.class, () ->
+            ControlOperativoController.validarPriale(reporte("P6", "Fluida"), "P6 y P7"));
+        assertDoesNotThrow(() -> ControlOperativoController.validarPriale(reporte(null, "Fluida"), "P5"));
+    }
+
+    private ControlOperativoController.ReporteInput reporte(String codigo, String situacion) {
+        return new ControlOperativoController.ReporteInput(5L, 1L, "REPORTE", null, null,
+            LocalDate.now(), java.time.LocalTime.NOON, situacion, "", "", "", null, codigo);
     }
 }
